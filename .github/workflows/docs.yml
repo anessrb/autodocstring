@@ -39,10 +39,20 @@ jobs:
           if [ -f requirements.txt ]; then pip install -r requirements.txt; fi
           pip install -r docs/requirements.txt
 
-      # ----- (Optionnel) Génération de docstrings par LLM -----
-      # Exécuté seulement si une des clés est définie
+      # --- Vérifie si des secrets LLM sont présents (sans les exposer) ---
+      - name: Check LLM secrets
+        id: llm
+        shell: bash
+        run: |
+          if [ -n "${{ secrets.OPENROUTER_API_KEY }}" ] || [ -n "${{ secrets.MISTRAL_API_KEY }}" ]; then
+            echo "has=1" >> "$GITHUB_OUTPUT"
+          else
+            echo "has=0" >> "$GITHUB_OUTPUT"
+          fi
+
+      # --- Génération docstrings via LLM (seulement si on a une clé) ---
       - name: Generate docstrings with LLM
-        if: ${{ secrets.OPENROUTER_API_KEY != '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' || secrets.MISTRAL_API_KEY != 'xqLCV7mA3TNU1QZpRbeqDakWlbLDOOTI' }}
+        if: steps.llm.outputs.has == '1'
         env:
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           MISTRAL_API_KEY:    ${{ secrets.MISTRAL_API_KEY }}
@@ -52,6 +62,7 @@ jobs:
           echo "LLM keys detected -> running generator"
           python scripts/generate_docstrings.py
 
+      # --- Génération des stubs API et build Sphinx ---
       - name: Sphinx apidoc
         working-directory: docs
         run: sphinx-apidoc -f -o source ../src
