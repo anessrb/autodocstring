@@ -51,7 +51,7 @@ def unique_items(seq: List[Any]) -> List[Any]:
     return result
 
 
-def average1(values: List[float]) -> float:
+def average12(values: List[float]) -> float:
     if not values:
         raise ValueError("values cannot be empty")
     return sum(values) / len(values)
