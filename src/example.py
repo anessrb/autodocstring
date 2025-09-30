@@ -1,83 +1,77 @@
-def calculate_total(items, tax_rate=0.2):
-    """Calculate the total cost of a list of items, including tax.
-
-Args:
-    items (list[dict]): A list of dictionaries containing 'price' and 'quantity' keys.
-    tax_rate (float, optional): The tax rate as a decimal. Defaults to 0.2.
-
-Returns:
-    float: The total cost, including tax."""
-    subtotal = sum(item['price'] * item['quantity'] for item in items)
-    tax = subtotal * tax_rate
-    return subtotal + tax
+from typing import List, Dict, Any
 
 
-def find_user_by_id(users, user_id):
-    """Retrieves a user by their unique identifier from a list of users.
-
-Args:
-    users (list[dict]): A list of user dictionaries, each containing an 'id' key.
-    user_id (int): The ID of the user to be retrieved.
-
-Returns:
-    dict: The user dictionary matching the provided ID, or None if not found."""
-    for user in users:
-        if user['id'] == user_id:
-            return user
-    return None
+def factorial(n: int) -> int:
+    """Compute the factorial of a non-negative integer."""
+    if n < 0:
+        raise ValueError("n must be >= 0")
+    return 1 if n == 0 else n * factorial(n - 1)
 
 
-class DataProcessor:
-    """Processes raw data from a specified data source, applies transformations, and returns the processed data.
+def is_prime(num: int) -> bool:
+    """Check if a number is prime."""
+    if num < 2:
+        return False
+    for i in range(2, int(num**0.5) + 1):
+        if num % i == 0:
+            return False
+    return True
 
-Args:
-    data_source (object): The source of the raw data.
 
-Returns:
-    list: A list of dictionaries containing the processed data."""
-    def __init__(self, data_source):
-        """Initializes the object with a data source and an empty list to store processed data.
+def fibonacci(n: int) -> List[int]:
+    """Generate the first n Fibonacci numbers."""
+    seq = [0, 1]
+    while len(seq) < n:
+        seq.append(seq[-1] + seq[-2])
+    return seq[:n]
 
-Args:
-    data_source (any): The source of the data to be processed.
 
-Returns:
-    None: The object is initialized, no value is returned."""
-        self.data_source = data_source
-        self.processed_data = []
+def reverse_string(s: str) -> str:
+    """Return the reverse of the input string."""
+    return s[::-1]
 
-    def process(self):
-        """Fetches and processes raw data, applying transformations to each item.
 
-Args:
-    None: This method does not take any parameters.
+def count_words(text: str) -> Dict[str, int]:
+    """Count word frequencies in a text string."""
+    words = text.lower().split()
+    counts = {}
+    for w in words:
+        counts[w] = counts.get(w, 0) + 1
+    return counts
 
-Returns:
-    list: A list of processed data items."""
-        raw_data = self._fetch_data()
-        self.processed_data = [self._transform(item) for item in raw_data]
-        return self.processed_data
 
-    def _fetch_data(self):
-        """Fetches data from the configured data source.
+def merge_dicts(d1: Dict[str, Any], d2: Dict[str, Any]) -> Dict[str, Any]:
+    """Merge two dictionaries. Values from d2 override d1."""
+    merged = d1.copy()
+    merged.update(d2)
+    return merged
 
-Args:
-    None: This method does not take any parameters.
 
-Returns:
-    object: The fetched data from the data source."""
-        return self.data_source.get_data()
+def unique_items(seq: List[Any]) -> List[Any]:
+    """Return a list of unique items preserving order."""
+    seen = set()
+    result = []
+    for item in seq:
+        if item not in seen:
+            seen.add(item)
+            result.append(item)
+    return result
 
-    def _transform(self, item):
-        """Transforms an item into a standardized dictionary format.
 
-Args:
-    item (dict): The item to be transformed, expected to contain 'id' and optionally 'value'.
+def average(values: List[float]) -> float:
+    """Compute the average of a list of numbers."""
+    if not values:
+        raise ValueError("values cannot be empty")
+    return sum(values) / len(values)
 
-Returns:
-    dict: A dictionary with 'id', 'value', and 'processed' keys, where 'value' is doubled if present in the input item."""
-        return {
-            'id': item.get('id'),
-            'value': item.get('value', 0) * 2,
-            'processed': True
-        }
+
+def flatten_list(nested: List[List[Any]]) -> List[Any]:
+    """Flatten a list of lists into a single list."""
+    return [item for sublist in nested for item in sublist]
+
+
+def greet_user(name: str, age: int = None) -> str:
+    """Return a greeting message for a user."""
+    if age is not None:
+        return f"Hello, {name}! You are {age} years old."
+    return f"Hello, {name}!"
