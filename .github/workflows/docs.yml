@@ -12,7 +12,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write   # nécessaire pour pousser les changements
+  contents: write   # nécessaire pour pousser les commits auto
   pages: write
   id-token: write
 
@@ -28,7 +28,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
         with:
-          persist-credentials: true
+          persist-credentials: true   # pour que le bot puisse push
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -41,24 +41,32 @@ jobs:
           if [ -f requirements.txt ]; then pip install -r requirements.txt; fi
           pip install -r docs/requirements.txt requests
 
-      # --- Détecte les fichiers Python modifiés sous src/ ---
+      # --- Détecte les fichiers Python modifiés (ou tous en cas de run manuel) ---
       - name: Compute changed Python files
         id: diff
         shell: bash
         run: |
-          base="${{ github.event.before }}"
-          head="${{ github.sha }}"
-          files=$(git diff --name-only --diff-filter=ACMR "$base" "$head" | grep -E '^src/.*\.py$' || true)
+          set -e
+          if [ "${{ github.event_name }}" = "push" ]; then
+            base="${{ github.event.before }}"
+            head="${{ github.sha }}"
+            files=$(git diff --name-only --diff-filter=ACMR "$base" "$head" | grep -E '^src/.*\.py$' || true)
+          else
+            # workflow_dispatch ou autres événements -> traiter TOUS les .py sous src/
+            files=$(git ls-files 'src/**/*.py' || true)
+          fi
+
           echo "changed<<EOF" >> $GITHUB_OUTPUT
           echo "$files" >> $GITHUB_OUTPUT
           echo "EOF" >> $GITHUB_OUTPUT
+
           if [ -n "$files" ]; then
             echo "has_changed=1" >> $GITHUB_OUTPUT
           else
             echo "has_changed=0" >> $GITHUB_OUTPUT
           fi
 
-      # --- Génère les docstrings via Mistral (seulement si .py modifiés) ---
+      # --- Génère les docstrings manquantes avec Mistral ---
       - name: Generate docstrings with Mistral
         if: steps.diff.outputs.has_changed == '1'
         env:
@@ -85,7 +93,7 @@ jobs:
             echo "committed=0" >> $GITHUB_OUTPUT
           fi
 
-      # --- Sphinx ---
+      # --- Génération Sphinx ---
       - name: Sphinx apidoc
         working-directory: docs
         run: sphinx-apidoc -f -o source ../src

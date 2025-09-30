@@ -57,7 +57,3 @@ def flatten_list1(nested: List[List[Any]]) -> List[Any]:
     return [item for sublist in nested for item in sublist]
 
 
-def greet_user(name: str, age: int = None) -> str:
-    if age is not None:
-        return f"Hello, {name}! You are {age} years old."
-    return f"Hello, {name}!"
