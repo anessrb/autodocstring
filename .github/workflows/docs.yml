@@ -12,7 +12,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write   # nécessaire pour pousser les changements
   pages: write
   id-token: write
 
@@ -27,6 +27,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          persist-credentials: true
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -37,20 +39,9 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           if [ -f requirements.txt ]; then pip install -r requirements.txt; fi
-          pip install -r docs/requirements.txt
+          pip install -r docs/requirements.txt requests
 
-      # --- Vérifie la présence d'au moins une clé LLM (OpenRouter ou Mistral) ---
-      - name: Check LLM secrets
-        id: llm
-        shell: bash
-        run: |
-          if [ -n "${{ secrets.OPENROUTER_API_KEY }}" ] || [ -n "${{ secrets.MISTRAL_API_KEY }}" ]; then
-            echo "has=1" >> "$GITHUB_OUTPUT"
-          else
-            echo "has=0" >> "$GITHUB_OUTPUT"
-          fi
-
-      # --- Détecte les fichiers Python modifiés sous src/ pour limiter les appels LLM ---
+      # --- Détecte les fichiers Python modifiés sous src/ ---
       - name: Compute changed Python files
         id: diff
         shell: bash
@@ -67,20 +58,34 @@ jobs:
             echo "has_changed=0" >> $GITHUB_OUTPUT
           fi
 
-      # --- Génère les docstrings manquantes (seulement si clé LLM ET fichiers .py modifiés) ---
-      - name: Generate docstrings with LLM
-        if: steps.llm.outputs.has == '1' && steps.diff.outputs.has_changed == '1'
+      # --- Génère les docstrings via Mistral (seulement si .py modifiés) ---
+      - name: Generate docstrings with Mistral
+        if: steps.diff.outputs.has_changed == '1'
         env:
-          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
-          MISTRAL_API_KEY:    ${{ secrets.MISTRAL_API_KEY }}
-          DOCS_PROVIDER:      ${{ vars.DOCS_PROVIDER }}     # "openrouter" ou "mistral"
-          DOCS_MODEL:         ${{ vars.DOCS_MODEL }}        # ex: "mistralai/mistral-small-latest"
-          ONLY_CHANGED:       "1"
-          CHANGED_FILES:      ${{ steps.diff.outputs.changed }}
+          MISTRAL_API_KEY: ${{ secrets.MISTRAL_API_KEY }}
+          ONLY_CHANGED: "1"
+          CHANGED_FILES: ${{ steps.diff.outputs.changed }}
         run: |
           python scripts/generate_docstrings.py
 
-      # --- Génère les stubs API et build Sphinx ---
+      # --- Commit & push les modifications éventuelles ---
+      - name: Commit changes if any
+        shell: bash
+        run: |
+          set -e
+          if [ -n "$(git status --porcelain)" ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add -A
+            git commit -m "docs: auto-generate docstrings [skip ci]"
+            git push
+            echo "committed=1" >> $GITHUB_OUTPUT
+          else
+            echo "No changes to commit."
+            echo "committed=0" >> $GITHUB_OUTPUT
+          fi
+
+      # --- Sphinx ---
       - name: Sphinx apidoc
         working-directory: docs
         run: sphinx-apidoc -f -o source ../src
@@ -89,7 +94,6 @@ jobs:
         working-directory: docs
         run: sphinx-build -b html source build/html
 
-      # --- Prépare l'artefact pour GitHub Pages ---
       - name: Upload artifact
         uses: actions/upload-pages-artifact@v3
         with:

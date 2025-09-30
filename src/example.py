@@ -51,10 +51,6 @@ def unique_items(seq: List[Any]) -> List[Any]:
     return result
 
 
-def average12(values: List[float]) -> float:
-    if not values:
-        raise ValueError("values cannot be empty")
-    return sum(values) / len(values)
 
 
 def flatten_list1(nested: List[List[Any]]) -> List[Any]:
