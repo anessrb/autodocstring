@@ -39,7 +39,7 @@ jobs:
           if [ -f requirements.txt ]; then pip install -r requirements.txt; fi
           pip install -r docs/requirements.txt
 
-      # --- Vérifie si des secrets LLM sont présents (sans les exposer) ---
+      # --- Vérifie la présence d'au moins une clé LLM (OpenRouter ou Mistral) ---
       - name: Check LLM secrets
         id: llm
         shell: bash
@@ -50,19 +50,37 @@ jobs:
             echo "has=0" >> "$GITHUB_OUTPUT"
           fi
 
-      # --- Génération docstrings via LLM (seulement si on a une clé) ---
+      # --- Détecte les fichiers Python modifiés sous src/ pour limiter les appels LLM ---
+      - name: Compute changed Python files
+        id: diff
+        shell: bash
+        run: |
+          base="${{ github.event.before }}"
+          head="${{ github.sha }}"
+          files=$(git diff --name-only --diff-filter=ACMR "$base" "$head" | grep -E '^src/.*\.py$' || true)
+          echo "changed<<EOF" >> $GITHUB_OUTPUT
+          echo "$files" >> $GITHUB_OUTPUT
+          echo "EOF" >> $GITHUB_OUTPUT
+          if [ -n "$files" ]; then
+            echo "has_changed=1" >> $GITHUB_OUTPUT
+          else
+            echo "has_changed=0" >> $GITHUB_OUTPUT
+          fi
+
+      # --- Génère les docstrings manquantes (seulement si clé LLM ET fichiers .py modifiés) ---
       - name: Generate docstrings with LLM
-        if: steps.llm.outputs.has == '1'
+        if: steps.llm.outputs.has == '1' && steps.diff.outputs.has_changed == '1'
         env:
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           MISTRAL_API_KEY:    ${{ secrets.MISTRAL_API_KEY }}
-          DOCS_PROVIDER:      ${{ vars.DOCS_PROVIDER }}
-          DOCS_MODEL:         ${{ vars.DOCS_MODEL }}
+          DOCS_PROVIDER:      ${{ vars.DOCS_PROVIDER }}     # "openrouter" ou "mistral"
+          DOCS_MODEL:         ${{ vars.DOCS_MODEL }}        # ex: "mistralai/mistral-small-latest"
+          ONLY_CHANGED:       "1"
+          CHANGED_FILES:      ${{ steps.diff.outputs.changed }}
         run: |
-          echo "LLM keys detected -> running generator"
           python scripts/generate_docstrings.py
 
-      # --- Génération des stubs API et build Sphinx ---
+      # --- Génère les stubs API et build Sphinx ---
       - name: Sphinx apidoc
         working-directory: docs
         run: sphinx-apidoc -f -o source ../src
@@ -71,6 +89,7 @@ jobs:
         working-directory: docs
         run: sphinx-build -b html source build/html
 
+      # --- Prépare l'artefact pour GitHub Pages ---
       - name: Upload artifact
         uses: actions/upload-pages-artifact@v3
         with:

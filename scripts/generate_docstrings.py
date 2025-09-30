@@ -1,183 +1,270 @@
+#!/usr/bin/env python3
+"""
+Generate missing Google-style docstrings using an LLM (OpenRouter or Mistral),
+then write them back into the source files under src/.
+
+Env vars expected (set by GitHub Actions or locally):
+- DOCS_PROVIDER = "openrouter" | "mistral"
+- DOCS_MODEL    = e.g. "mistralai/mistral-small-latest" (OpenRouter) or "mistral-small-latest" (Mistral)
+- OPENROUTER_API_KEY (if provider=openrouter)
+- MISTRAL_API_KEY    (if provider=mistral)
+
+Optional:
+- ONLY_CHANGED=1  -> process only files listed in CHANGED_FILES (newline-separated)
+- CHANGED_FILES     -> newline-separated .py paths (relative to repo root)
+"""
+
 import ast
 import os
 import sys
+import json
 from pathlib import Path
+from typing import List, Optional, Tuple
 import requests
-from dotenv import load_dotenv
+from textwrap import dedent
 
-# Charger les variables d'environnement
-load_dotenv()
+REPO_ROOT = Path(__file__).resolve().parents[1]
+SRC_DIR = REPO_ROOT / "src"
 
-# Configuration de l'API (on utilise OpenRouter par défaut)
-API_KEY = os.getenv('OPENROUTER_API_KEY')
-API_URL = 'https://openrouter.ai/api/v1/chat/completions'
+PROVIDER = os.getenv("DOCS_PROVIDER", "openrouter").strip().lower()
+MODEL = os.getenv("DOCS_MODEL", "").strip()
+OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY", "").strip()
+MISTRAL_API_KEY = os.getenv("MISTRAL_API_KEY", "").strip()
 
+# Fallbacks raisonnables
+if not MODEL:
+    MODEL = "mistralai/mistral-small-latest" if PROVIDER == "openrouter" else "mistral-small-latest"
 
-# Si tu préfères Mistral, décommente ces lignes :
-# API_KEY = os.getenv('MISTRAL_API_KEY')
-# API_URL = 'https://api.mistral.ai/v1/chat/completions'
+# API endpoints
+OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
+MISTRAL_URL = "https://api.mistral.ai/v1/chat/completions"
 
-
-def has_docstring(node):
-    """Vérifie si une fonction/classe a déjà une docstring."""
-    return (ast.get_docstring(node) is not None)
-
-
-def get_function_signature(node):
-    """Extrait la signature d'une fonction."""
-    args = []
-    for arg in node.args.args:
-        args.append(arg.arg)
-    return f"{node.name}({', '.join(args)})"
+# Network defaults
+HTTP_TIMEOUT = 45  # seconds
+TEMPERATURE = 0.2  # docstrings = concis
 
 
-def generate_docstring_with_llm(function_code, function_name):
-    """Génère une docstring en utilisant l'API LLM."""
+def die(msg: str, code: int = 1):
+    print(f"❌ {msg}")
+    sys.exit(code)
 
-    prompt = f"""Generate a concise Google-style docstring for this Python function.
-Only return the docstring content (without the triple quotes).
 
-Function:
-{function_code}
+def ensure_api_ready():
+    if PROVIDER == "openrouter":
+        if not OPENROUTER_API_KEY:
+            die("OPENROUTER_API_KEY manquant et DOCS_PROVIDER=openrouter.")
+    elif PROVIDER == "mistral":
+        if not MISTRAL_API_KEY:
+            die("MISTRAL_API_KEY manquant et DOCS_PROVIDER=mistral.")
+    else:
+        die(f"DOCS_PROVIDER invalide: {PROVIDER} (attendu: openrouter|mistral)")
 
-Format:
-Brief description.
 
-Args:
-    param_name (type): Description.
+def list_target_files() -> List[Path]:
+    """
+    Returns the list of .py files to process.
+    If ONLY_CHANGED=1 and CHANGED_FILES provided, filter to that list.
+    """
+    only_changed = os.getenv("ONLY_CHANGED", "0") == "1"
+    changed = os.getenv("CHANGED_FILES", "").strip()
 
-Returns:
-    type: Description.
-"""
+    if only_changed and changed:
+        out: List[Path] = []
+        for line in changed.splitlines():
+            p = (REPO_ROOT / line.strip()).resolve()
+            if p.suffix == ".py" and p.is_file() and SRC_DIR in p.parents:
+                out.append(p)
+        # fallback if parsing produced nothing
+        if out:
+            return out
 
-    headers = {
-        'Authorization': f'Bearer {API_KEY}',
-        'Content-Type': 'application/json'
-    }
+    # default: scan all src
+    return [p for p in SRC_DIR.rglob("*.py") if p.name != "__init__.py"]
 
-    data = {
-        'model': 'meta-llama/llama-3.3-8b-instruct:free',  # ou 'mistral/mistral-large-latest' pour Mistral
-        'messages': [
-            {'role': 'user', 'content': prompt}
-        ],
-        'temperature': 0.3
-    }
 
+def has_docstring(node: ast.AST) -> bool:
+    return ast.get_docstring(node) is not None
+
+
+def extract_code_block(source_lines: List[str], node: ast.AST) -> str:
+    start = node.lineno - 1
+    end = getattr(node, "end_lineno", node.lineno)  # end inclusive
+    return "".join(source_lines[start:end])
+
+
+def build_prompt(function_code: str, obj_kind: str, name: str) -> str:
+    """Prompt court et normé pour des docstrings style Google."""
+    return dedent(f"""
+    You are generating a concise **Google-style** Python docstring for the following {obj_kind} named `{name}`.
+    Return **only the docstring body** (no triple quotes).
+    Be precise, describe parameters with types if inferable, errors raised if any, and the return type/meaning.
+
+    {obj_kind.capitalize()} code:
+    ```python
+    {function_code}
+    ```
+
+    Format example:
+
+    Short one-line summary.
+
+    Args:
+        param (type): Description.
+
+    Returns:
+        type: Description.
+
+    Raises:
+        ErrorType: When/why (if applicable).
+    """).strip()
+
+
+def call_llm(prompt: str) -> Optional[str]:
+    """Call the selected provider and return the raw docstring text (no quotes)."""
     try:
-        response = requests.post(API_URL, headers=headers, json=data, timeout=30)
-        response.raise_for_status()
-        result = response.json()
-        docstring = result['choices'][0]['message']['content'].strip()
-        return docstring
+        if PROVIDER == "openrouter":
+            headers = {
+                "Authorization": f"Bearer {OPENROUTER_API_KEY}",
+                "Content-Type": "application/json",
+            }
+            payload = {
+                "model": MODEL,
+                "messages": [{"role": "user", "content": prompt}],
+                "temperature": TEMPERATURE,
+            }
+            resp = requests.post(OPENROUTER_URL, headers=headers, json=payload, timeout=HTTP_TIMEOUT)
+            resp.raise_for_status()
+            data = resp.json()
+            return data["choices"][0]["message"]["content"].strip()
+
+        elif PROVIDER == "mistral":
+            headers = {
+                "Authorization": f"Bearer {MISTRAL_API_KEY}",
+                "Content-Type": "application/json",
+            }
+            payload = {
+                "model": MODEL,
+                "messages": [{"role": "user", "content": prompt}],
+                "temperature": TEMPERATURE,
+            }
+            resp = requests.post(MISTRAL_URL, headers=headers, json=payload, timeout=HTTP_TIMEOUT)
+            resp.raise_for_status()
+            data = resp.json()
+            return data["choices"][0]["message"]["content"].strip()
+
+        else:
+            die(f"Unsupported provider: {PROVIDER}")
     except Exception as e:
-        print(f"❌ Erreur lors de la génération pour {function_name}: {e}")
+        print(f"   ❌ LLM error: {e}")
         return None
 
 
-def insert_docstring(file_path, node, docstring, source_lines):
-    """Insère une docstring dans le code source."""
-    # Trouver la ligne après la définition (def ou class)
-    insert_line = node.body[0].lineno if node.body else node.lineno + 1
+def insert_docstring(source_lines: List[str], node: ast.AST, docstring_text: str) -> List[str]:
+    """
+    Insert a triple-quoted docstring as the first statement in the node body,
+    handling indentation correctly. Works for FunctionDef, AsyncFunctionDef, ClassDef.
+    """
+    # position to insert: first line inside the block
+    # if node.body is empty, fall back to after signature line
+    insert_line = node.body[0].lineno if getattr(node, "body", None) else (node.lineno + 1)
 
-    # Calculer l'indentation
-    func_line = source_lines[node.lineno - 1]
-    indent = len(func_line) - len(func_line.lstrip())
-    docstring_indent = ' ' * (indent + 4)
+    # compute indent of "def ..." or "class ..." line
+    sig_line = source_lines[node.lineno - 1]
+    base_indent = len(sig_line) - len(sig_line.lstrip(" "))
+    # docstring should be indented one extra level (4 spaces)
+    indent = " " * (base_indent + 4)
 
-    # Formater la docstring
-    formatted_docstring = f'{docstring_indent}"""{docstring}"""\n'
+    # Normalize: remove surrounding triple quotes if the model returned them
+    txt = docstring_text.strip()
+    for q in ('"""', "'''"):
+        if txt.startswith(q) and txt.endswith(q):
+            txt = txt[len(q):-len(q)].strip()
 
-    # Insérer dans les lignes source
-    source_lines.insert(insert_line - 1, formatted_docstring)
+    doc = f'{indent}"""' + txt + '"""\n'
 
-    return source_lines
+    # insert into source_lines
+    new_lines = list(source_lines)
+    new_lines.insert(insert_line - 1, doc)
+    return new_lines
 
 
-def process_file(file_path):
-    """Traite un fichier Python pour ajouter des docstrings."""
-    print(f"\n📄 Traitement de {file_path}")
-
-    with open(file_path, 'r', encoding='utf-8') as f:
-        source_code = f.read()
-        source_lines = source_code.splitlines(keepends=True)
+def process_one_file(path: Path) -> bool:
+    """Return True if file was modified."""
+    print(f"\n📄 {path.relative_to(REPO_ROOT)}")
+    text = path.read_text(encoding="utf-8")
+    lines = text.splitlines(keepends=True)
 
     try:
-        tree = ast.parse(source_code)
+        tree = ast.parse(text)
     except SyntaxError as e:
-        print(f"❌ Erreur de syntaxe dans {file_path}: {e}")
-        return
+        print(f"   ❌ Syntax error: {e}")
+        return False
 
-    # Collecter toutes les fonctions et classes sans docstring
-    nodes_to_document = []
-
+    # gather targets: functions, async functions, classes without docstring
+    targets: List[Tuple[ast.AST, str, str]] = []  # (node, code_block, kind)
     for node in ast.walk(tree):
-        if isinstance(node, (ast.FunctionDef, ast.ClassDef)):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             if not has_docstring(node):
-                # Extraire le code de la fonction/classe
-                start_line = node.lineno - 1
-                end_line = node.end_lineno if hasattr(node, 'end_lineno') else start_line + 10
-                func_code = ''.join(source_lines[start_line:end_line])
+                code_block = extract_code_block(lines, node)
+                kind = "function" if not isinstance(node, ast.ClassDef) else "class"
+                targets.append((node, code_block, kind))
 
-                nodes_to_document.append({
-                    'node': node,
-                    'code': func_code,
-                    'name': node.name
-                })
+    if not targets:
+        print("   ✅ Nothing to do (all documented).")
+        return False
 
-    if not nodes_to_document:
-        print(f"✅ Toutes les fonctions/classes ont déjà des docstrings")
-        return
+    print(f"   🔍 Missing docstrings: {len(targets)}")
 
-    print(f"🔍 Trouvé {len(nodes_to_document)} éléments sans docstring")
-
-    # Générer les docstrings (en ordre inverse pour ne pas décaler les numéros de ligne)
+    # Insert from bottom to top to keep line numbers stable
     modified = False
-    for item in reversed(nodes_to_document):
-        print(f"  ⏳ Génération pour {item['name']}...", end=' ')
-        docstring = generate_docstring_with_llm(item['code'], item['name'])
+    for node, code_block, kind in sorted(targets, key=lambda t: t[0].lineno, reverse=True):
+        name = getattr(node, "name", "<unknown>")
+        print(f"   ⏳ {kind} {name} ... ", end="", flush=True)
+        prompt = build_prompt(code_block, kind, name)
+        doc = call_llm(prompt)
+        if not doc:
+            print("skip (LLM error)")
+            continue
+        new_lines = insert_docstring(lines, node, doc)
+        lines = new_lines
+        modified = True
+        print("✅")
 
-        if docstring:
-            source_lines = insert_docstring(file_path, item['node'], docstring, source_lines)
-            modified = True
-            print("✅")
-        else:
-            print("❌")
-
-    # Sauvegarder le fichier modifié
     if modified:
-        with open(file_path, 'w', encoding='utf-8') as f:
-            f.writelines(source_lines)
-        print(f"💾 Fichier mis à jour: {file_path}")
+        path.write_text("".join(lines), encoding="utf-8")
+        print(f"   💾 Updated: {path.name}")
+
+    return modified
 
 
 def main():
-    """Point d'entrée principal."""
+    ensure_api_ready()
 
-    if not API_KEY:
-        print("❌ Clé API manquante! Vérifie ton fichier .env")
-        sys.exit(1)
+    if not SRC_DIR.exists():
+        die("Le dossier 'src/' est introuvable.")
 
-    # Trouver tous les fichiers Python dans src/
-    src_dir = Path('src')
+    files = list_target_files()
+    if not files:
+        die("Aucun fichier cible .py trouvé sous 'src/'.")
 
-    if not src_dir.exists():
-        print("❌ Le dossier 'src/' n'existe pas")
-        sys.exit(1)
+    print(f"🚀 Provider={PROVIDER} | Model={MODEL}")
+    print(f"📦 Processing {len(files)} file(s) under src/")
 
-    python_files = list(src_dir.rglob('*.py'))
+    changed_any = False
+    for f in files:
+        if f.name == "__init__.py":
+            continue
+        try:
+            if process_one_file(f):
+                changed_any = True
+        except Exception as e:
+            print(f"   ❌ Unexpected error on {f}: {e}")
 
-    if not python_files:
-        print("❌ Aucun fichier Python trouvé dans 'src/'")
-        sys.exit(1)
-
-    print(f"🚀 Début de la génération des docstrings pour {len(python_files)} fichier(s)")
-
-    for file_path in python_files:
-        if file_path.name != '__init__.py':  # On skip les __init__.py
-            process_file(file_path)
-
-    print("\n✅ Génération terminée!")
+    if not changed_any:
+        print("\n✅ No changes were necessary.")
+    else:
+        print("\n✅ Docstrings generated and files updated.")
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     main()
