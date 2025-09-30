@@ -2,3 +2,7 @@
 __pycache__/
 .DS_Store
 docs/build/
+.venv/
+__pycache__/
+.DS_Store
+docs/build/
