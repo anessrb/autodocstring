@@ -57,7 +57,7 @@ def average1(values: List[float]) -> float:
     return sum(values) / len(values)
 
 
-def flatten_list(nested: List[List[Any]]) -> List[Any]:
+def flatten_list1(nested: List[List[Any]]) -> List[Any]:
     return [item for sublist in nested for item in sublist]
 
 
