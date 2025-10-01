@@ -1,118 +1,50 @@
-name: Docs
+  on:
+  jobs:name: Generate Docstrings
 
 on:
   push:
     branches: [ main ]
     paths:
-      - "src/**"
-      - "docs/**"
-      - "scripts/generate_docstrings.py"
-      - "requirements.txt"
-      - "docs/requirements.txt"
+      - "src/**/*.py"
   workflow_dispatch:
 
 permissions:
-  contents: write   # nécessaire pour pousser les commits auto
-  pages: write
-  id-token: write
-
-concurrency:
-  group: "pages"
-  cancel-in-progress: true
+  contents: write
 
 jobs:
-  build:
+  generate-docs:
     runs-on: ubuntu-latest
 
     steps:
       - name: Checkout
         uses: actions/checkout@v4
         with:
-          persist-credentials: true   # pour que le bot puisse push
+          fetch-depth: 0
 
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
 
-      - name: Install deps
+      - name: Install dependencies
         run: |
-          python -m pip install --upgrade pip
-          if [ -f requirements.txt ]; then pip install -r requirements.txt; fi
-          pip install -r docs/requirements.txt requests
+          pip install requests
 
-      # --- Détecte les fichiers Python modifiés (ou tous en cas de run manuel) ---
-      - name: Compute changed Python files
-        id: diff
-        shell: bash
-        run: |
-          set -e
-          if [ "${{ github.event_name }}" = "push" ]; then
-            base="${{ github.event.before }}"
-            head="${{ github.sha }}"
-            files=$(git diff --name-only --diff-filter=ACMR "$base" "$head" | grep -E '^src/.*\.py$' || true)
-          else
-            # workflow_dispatch ou autres événements -> traiter TOUS les .py sous src/
-            files=$(git ls-files 'src/**/*.py' || true)
-          fi
-
-          echo "changed<<EOF" >> $GITHUB_OUTPUT
-          echo "$files" >> $GITHUB_OUTPUT
-          echo "EOF" >> $GITHUB_OUTPUT
-
-          if [ -n "$files" ]; then
-            echo "has_changed=1" >> $GITHUB_OUTPUT
-          else
-            echo "has_changed=0" >> $GITHUB_OUTPUT
-          fi
-
-      # --- Génère les docstrings manquantes avec Mistral ---
-      - name: Generate docstrings with Mistral
-        if: steps.diff.outputs.has_changed == '1'
+      - name: Generate docstrings
         env:
           MISTRAL_API_KEY: ${{ secrets.MISTRAL_API_KEY }}
-          ONLY_CHANGED: "1"
-          CHANGED_FILES: ${{ steps.diff.outputs.changed }}
         run: |
           python scripts/generate_docstrings.py
 
-      # --- Commit & push les modifications éventuelles ---
-      - name: Commit changes if any
-        shell: bash
+      - name: Commit and push if changed
         run: |
-          set -e
-          if [ -n "$(git status --porcelain)" ]; then
-            git config user.name "github-actions[bot]"
-            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git add -A
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if ! git diff --staged --quiet; then
             git commit -m "docs: auto-generate docstrings [skip ci]"
             git push
-            echo "committed=1" >> $GITHUB_OUTPUT
+            echo "✅ Docstrings générées et committées"
           else
-            echo "No changes to commit."
-            echo "committed=0" >> $GITHUB_OUTPUT
+            echo "ℹ️ Aucun changement détecté"
           fi
-
-      # --- Génération Sphinx ---
-      - name: Sphinx apidoc
-        working-directory: docs
-        run: sphinx-apidoc -f -o source ../src
-
-      - name: Build HTML
-        working-directory: docs
-        run: sphinx-build -b html source build/html
-
-      - name: Upload artifact
-        uses: actions/upload-pages-artifact@v3
-        with:
-          path: docs/build/html
-
-  deploy:
-    needs: build
-    runs-on: ubuntu-latest
-    environment:
-      name: github-pages
-    steps:
-      - name: Deploy to GitHub Pages
-        id: deploy
-        uses: actions/deploy-pages@v4
