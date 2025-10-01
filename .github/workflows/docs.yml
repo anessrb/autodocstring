@@ -1,5 +1,4 @@
-  on:
-  jobs:name: Generate Docstrings
+name: Generate Docstrings
 
 on:
   push:

@@ -9,7 +9,7 @@ def factorial(n: int) -> int:
 
 
 
-def fibonacci(n: int) -> List[int]:
+def fibonacci32(n: int) -> List[int]:
     seq = [0, 1]
     while len(seq) < n:
         seq.append(seq[-1] + seq[-2])

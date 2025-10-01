@@ -14,7 +14,7 @@ def unique_items(seq: List[Any]) -> List[Any]:
 
 
 
-def flatten_list1(nested: List[List[Any]]) -> List[Any]:
+def flatten_list12(nested: List[List[Any]]) -> List[Any]:
     return [item for sublist in nested for item in sublist]
 
 
