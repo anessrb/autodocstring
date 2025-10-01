@@ -1,14 +1,21 @@
-name: Generate Docstrings
+name: Generate Docstrings and Deploy Docs
 
 on:
   push:
     branches: [ main ]
     paths:
       - "src/**/*.py"
+      - "docs/**"
   workflow_dispatch:
 
 permissions:
   contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: "pages"
+  cancel-in-progress: false
 
 jobs:
   generate-docs:
@@ -28,6 +35,7 @@ jobs:
       - name: Install dependencies
         run: |
           pip install requests
+          pip install -r docs/requirements.txt
 
       - name: Generate docstrings
         env:
@@ -35,7 +43,7 @@ jobs:
         run: |
           python scripts/generate_docstrings.py
 
-      - name: Commit and push if changed
+      - name: Commit docstrings if changed
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
@@ -43,7 +51,28 @@ jobs:
           if ! git diff --staged --quiet; then
             git commit -m "docs: auto-generate docstrings [skip ci]"
             git push
-            echo "✅ Docstrings générées et committées"
           else
-            echo "ℹ️ Aucun changement détecté"
+            echo "No docstring changes"
           fi
+
+      - name: Generate Sphinx documentation
+        working-directory: docs
+        run: |
+          sphinx-apidoc -f -o source ../src
+          sphinx-build -b html source build/html
+
+      - name: Upload artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: docs/build/html
+
+  deploy:
+    needs: generate-docs
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
