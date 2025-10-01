@@ -12,6 +12,16 @@ from typing import List, Dict, Any
 
 def unique_items(seq: List[Any]) -> List[Any]:
 
+    """Returns unique items from a sequence, preserving order.
+
+Args:
+    seq (List[Any]): Input sequence to process.
+
+Returns:
+    List[Any]: List of unique items in original order.
+
+Raises:
+    None."""
     seen = set()
     result = []
     for item in seq:
