@@ -1,4 +1,14 @@
 def fibonacci(n):
+    """Generates the first `n` numbers in the Fibonacci sequence.
+
+Args:
+    n (int): Number of Fibonacci numbers to generate.
+
+Returns:
+    list[int]: List containing the first `n` Fibonacci numbers.
+
+Raises:
+    None."""
     a, b = 0, 1
     sequence = []
     for _ in range(n):
